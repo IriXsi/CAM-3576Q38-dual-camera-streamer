@@ -5,6 +5,7 @@ process management, and HTTP endpoint status codes without requiring physical ha
 """
 
 import http.client
+import os
 import subprocess
 import sys
 import threading
@@ -36,10 +37,6 @@ class TestStreamerCommandBuilders(unittest.TestCase):
         self.assertIn("/dev/video11", cmd)
         self.assertIn("fps=30,hflip,vflip", ",".join(cmd))
         self.assertIn("mjpeg", cmd)
-
-    def test_mipi_ffmpeg_command_hardware_encoder(self):
-        cmd = build_ffmpeg_video_cmd("mipi", "/dev/video11", 1920, 1080, 30, encoder="h264_rkmpp")
-        self.assertIn("h264_rkmpp", cmd)
 
     def test_usb_ffmpeg_command_passthrough(self):
         cmd = build_ffmpeg_video_cmd("usb", "/dev/video25", 1280, 720, 30)
@@ -182,7 +179,11 @@ class TestAudioBroadcaster(unittest.TestCase):
 
 class TestProcessTermination(unittest.TestCase):
     def test_terminate_running_process(self):
-        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+        # Explicitly launch in an isolated session on POSIX to prevent affecting test runner
+        kwargs = {}
+        if hasattr(os, "setsid"):
+            kwargs["start_new_session"] = True
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"], **kwargs)
         self.assertIsNone(proc.poll())
         terminate_proc(proc)
         self.assertIsNotNone(proc.poll())

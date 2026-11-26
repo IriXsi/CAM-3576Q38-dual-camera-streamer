@@ -17,7 +17,7 @@ To maintain clear academic and technical precision, the table below separates th
 | **CPU** | Octa-core 64-bit ($4\times\text{Cortex-A72} @ 2.2\,\text{GHz} + 4\times\text{Cortex-A53} @ 1.8\,\text{GHz}$) | Runs Python streaming runtime, threading synchronization, and FFmpeg subprocesses. |
 | **NPU** | 6 TOPS NPU (dual-core, INT4/INT8/FP16/BF16) | **Unused.** (Reserved for future downstream on-device edge AI inference). |
 | **GPU** | ARM Mali G52 MC3 @ 1.0 GHz | **Unused.** (Display output handled headless over HTTP). |
-| **Hardware VPU** | 4K@60fps H.264/H.265 encoder & 8K decoder | **Optional / Documented.** Default pipeline uses CPU software MJPEG encoding (`-c:v mjpeg`). `--encoder h264_rkmpp` CLI option documented for MPP-enabled FFmpeg builds. |
+| **Hardware VPU** | 4K@60fps H.264/H.265 encoder & 8K decoder | **Unused.** Video streaming uses CPU software MJPEG encoding (`-c:v mjpeg`) for MIPI and pass-through copy (`-c:v copy`) for USB because the web console consumes multipart MJPEG. |
 | **ISP** | 16 MP hardware ISP (HDR / AI-ISP per vendor) | Video frame capture via Linux V4L2 ISP driver (`/dev/video11`), outputting NV12 buffers. |
 | **Audio Subsystem**| Onboard Everest ES8311 I2S audio codec + USB UVC audio | Captures audio via ALSA / PipeWire and encodes to AAC ADTS stream using software FFmpeg. |
 

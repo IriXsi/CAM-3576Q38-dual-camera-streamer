@@ -18,13 +18,12 @@ def build_ffmpeg_video_cmd(
     height: int,
     fps: int,
     rotate_angle: int = 180,
-    encoder: str = "mjpeg",
 ) -> List[str]:
     """
     Constructs FFmpeg command line for V4L2 video capture.
-    - For MIPI CSI: Captures raw NV12 from V4L2 ISP device, applies rotation/flip filter,
-      and encodes using software 'mjpeg' or optional hardware encoder (e.g. 'h264_rkmpp').
-    - For USB UVC: Pass-through stream copy (no re-encode) if camera outputs MJPEG directly.
+    - For MIPI CSI: Captures raw NV12 from V4L2 device, applies orientation filter,
+      and encodes to MJPEG using FFmpeg software encoder (-c:v mjpeg).
+    - For USB UVC: Pass-through stream copy (no re-encode) since UVC camera outputs MJPEG directly.
     """
     vf_parts = [f"fps={fps}"]
     if name == "mipi":
@@ -35,7 +34,7 @@ def build_ffmpeg_video_cmd(
         elif rotate_angle == 270:
             vf_parts.append("transpose=2")
 
-        cmd = [
+        return [
             "ffmpeg",
             "-nostdin",
             "-hide_banner",
@@ -53,14 +52,14 @@ def build_ffmpeg_video_cmd(
             device,
             "-vf",
             ",".join(vf_parts),
+            "-c:v",
+            "mjpeg",
+            "-q:v",
+            "5",
+            "-f",
+            "image2pipe",
+            "pipe:1",
         ]
-
-        if encoder == "h264_rkmpp":
-            cmd.extend(["-c:v", "h264_rkmpp", "-f", "rawvideo", "pipe:1"])
-        else:
-            # Standard software MJPEG encoder
-            cmd.extend(["-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "pipe:1"])
-        return cmd
 
     # USB camera: pass-through stream copy (no re-encoding)
     return [
@@ -93,8 +92,8 @@ def build_ffmpeg_video_cmd(
 
 class FrameStore:
     """
-    Thread-safe double-buffered frame storage with condition variable synchronization.
-    Allows multiple web clients to wait for the newest JPEG frame without polling.
+    Thread-safe single-frame storage with condition variable synchronization.
+    Maintains the latest published JPEG frame and notifies waiting web client threads.
     """
 
     def __init__(self):
@@ -139,13 +138,23 @@ class FrameStore:
 
 
 def terminate_proc(proc: Optional[subprocess.Popen]):
-    """Safely terminates subprocess process group with SIGTERM followed by SIGKILL."""
+    """
+    Safely terminates a subprocess.
+    Signals the process group only if the process was created in its own session,
+    ensuring it never signals or terminates the calling runner's process group.
+    """
     if proc is None or proc.poll() is not None:
         return
+
+    # Check process group safety
     try:
-        pgid = os.getpgid(proc.pid)
-        os.killpg(pgid, signal.SIGTERM)
-    except (ProcessLookupError, AttributeError, PermissionError):
+        current_pgid = os.getpgrp() if hasattr(os, "getpgrp") else -1
+        child_pgid = os.getpgid(proc.pid) if hasattr(os, "getpgid") else -1
+        if child_pgid > 0 and child_pgid != current_pgid:
+            os.killpg(child_pgid, signal.SIGTERM)
+        else:
+            proc.terminate()
+    except (ProcessLookupError, AttributeError, PermissionError, OSError):
         try:
             proc.terminate()
         except Exception:
@@ -155,8 +164,12 @@ def terminate_proc(proc: Optional[subprocess.Popen]):
         proc.wait(timeout=2)
     except subprocess.TimeoutExpired:
         try:
-            pgid = os.getpgid(proc.pid)
-            os.killpg(pgid, signal.SIGKILL)
+            current_pgid = os.getpgrp() if hasattr(os, "getpgrp") else -1
+            child_pgid = os.getpgid(proc.pid) if hasattr(os, "getpgid") else -1
+            if child_pgid > 0 and child_pgid != current_pgid:
+                os.killpg(child_pgid, signal.SIGKILL)
+            else:
+                proc.kill()
         except Exception:
             try:
                 proc.kill()

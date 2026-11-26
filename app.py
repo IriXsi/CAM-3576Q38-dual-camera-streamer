@@ -47,7 +47,6 @@ def run_stream(sources, resolutions, devices, audio_cfg, args):
             h,
             args.fps,
             rotate_angle=args.mipi_rotate,
-            encoder=args.encoder,
         )
         th = threading.Thread(
             target=capture_pipe_jpeg,
@@ -141,7 +140,6 @@ def main():
     parser.add_argument("--usb-gain", type=float, default=1.0, help="Software audio gain for USB mic")
     parser.add_argument("--mipi-rotate", type=int, default=180, choices=[0, 90, 180, 270], help="Sensor rotation")
     parser.add_argument("--fps", type=int, default=30, help="Video capture framerate")
-    parser.add_argument("--encoder", default="mjpeg", choices=["mjpeg", "h264_rkmpp"], help="MIPI video encoder")
     parser.add_argument("--bind", default="0.0.0.0", help="IP address to bind HTTP server (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8080, help="Web server HTTP port (default: 8080)")
     parser.add_argument("--token", default=None, help="Optional authentication token required for stream endpoints")

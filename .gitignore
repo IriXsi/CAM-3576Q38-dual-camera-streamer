@@ -1,0 +1,24 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# Unit test & coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local logs
+*.log
+/tmp/cam_*.log
+
+# IDE & Editor files
+.vscode/
+.idea/
+*.swp
+*.swo

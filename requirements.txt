@@ -1,0 +1,11 @@
+# Python Dependencies
+# The core streaming engine is implemented using pure Python 3 standard library
+# (http.server, threading, subprocess, socket, argparse).
+
+# Linux / SBC System Prerequisites:
+# - ffmpeg (with V4L2 and ALSA/PipeWire support)
+# - v4l-utils
+# - alsa-utils / pipewire / wireplumber
+#
+# Ubuntu / Debian / Buildroot installation:
+# sudo apt-get update && sudo apt-get install -y ffmpeg v4l-utils alsa-utils pipewire

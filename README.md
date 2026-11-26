@@ -64,7 +64,7 @@ CAM-3576Q38-dual-camera-streamer/
 ├── docs/
 │   └── hardware_specs.md       # Firefly CAM-3576Q38 pinouts & SoC vs. project usage
 ├── legacy/
-│   └── faxriddin_audio_video_stream.py # Original prototype script tested on physical board
+│   └── prototype_streamer.py # Original prototype script tested on physical board
 ├── scripts/
 │   └── benchmark.sh            # Empirical CPU and memory profiling utility
 ├── requirements.txt            # System and runtime prerequisites
@@ -145,7 +145,7 @@ By default, the server binds to `0.0.0.0:8080` without encryption. Since it expo
 
 ## Development Notes & Attribution
 
-* **Author's Practical Implementation:** Physical hardware test bench setup, camera cabling, device node discovery on Linux (`/dev/video11` via Rockchip ISP driver and `/dev/video25` via UVC), ALSA audio mixer gain tuning, and original prototype script ([`legacy/faxriddin_audio_video_stream.py`](legacy/faxriddin_audio_video_stream.py)).
+* **Author's Practical Implementation:** Physical hardware test bench setup, camera cabling, device node discovery on Linux (`/dev/video11` via Rockchip ISP driver and `/dev/video25` via UVC), ALSA audio mixer gain tuning, and original prototype script ([`legacy/prototype_streamer.py`](legacy/prototype_streamer.py)).
 * **AI Pair-Programming Contributions:** Assisted in refactoring the monolithic script into a modular package (`streamer/`), architecting thread-safe condition variable synchronization (`FrameStore` single-frame buffer and `AudioBroadcaster`), designing the 17 automated unit tests for chunk boundary parsing and process lifecycle, and crafting the dark-mode HTML5 dashboard.
 * **Scope & Intent:** This repository is an embedded systems engineering demonstration showing concurrent sensor ingestion and low-overhead network streaming on the Rockchip RK3576 processor.
 

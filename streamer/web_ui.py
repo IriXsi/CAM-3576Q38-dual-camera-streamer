@@ -2,34 +2,48 @@
 Embedded responsive HTML5/CSS3 Web Dashboard with multi-layout grid and dual audio controls.
 """
 
-from typing import Dict
+from typing import Dict, Optional
 
 
-def generate_dashboard_html(stores: Dict[str, object], audio_cfg: Dict[str, dict]) -> bytes:
-    """Generates a responsive dark-mode surveillance console."""
-    panels = "".join(
-        f"<div class='panel' id='panel-{name}'>"
-        f"  <div class='panel-header'>"
-        f"    <span class='cam-name'>{name.upper()} ({audio_cfg[name]['label']})</span>"
-        f"    <span class='cam-meta'>{store.width}x{store.height} @ {store.fps:.1f} FPS</span>"
-        f"  </div>"
-        f"  <div class='viewport'>"
-        f"    <img src='/stream/{name}' class='stream-img' alt='{name}' />"
-        f"  </div>"
-        f"  <div class='audio-bar'>"
-        f"    <button class='btn mute-btn' id='mute-{name}' onclick=\"toggleMute('{name}')\">Mute</button>"
-        f"    <audio id='aud-{name}' src='/audio/{name}' controls autoplay playsinline></audio>"
-        f"    <span id='astat-{name}' class='astat'>Starting...</span>"
-        f"  </div>"
-        f"</div>"
-        for name, store in stores.items()
-    )
+def generate_dashboard_html(
+    stores: Dict[str, object],
+    audio_cfg: Dict[str, dict],
+    auth_token: Optional[str] = None,
+) -> bytes:
+    """Generates a responsive dark-mode surveillance and streaming console."""
+    token_query = f"?token={auth_token}" if auth_token else ""
+
+    panel_list = []
+    for name, store in stores.items():
+        label = audio_cfg.get(name, {}).get("label", name.upper())
+        is_online = getattr(store, "is_online", True)
+        status_text = f"{store.width}x{store.height} @ {store.fps:.1f} FPS" if is_online else "OFFLINE"
+        status_class = "cam-meta online" if is_online else "cam-meta offline"
+
+        panel_list.append(
+            f"<div class='panel' id='panel-{name}'>"
+            f"  <div class='panel-header'>"
+            f"    <span class='cam-name'>{name.upper()} ({label})</span>"
+            f"    <span class='{status_class}'>{status_text}</span>"
+            f"  </div>"
+            f"  <div class='viewport'>"
+            f"    <img src='/stream/{name}{token_query}' class='stream-img' alt='{name}' />"
+            f"  </div>"
+            f"  <div class='audio-bar'>"
+            f"    <button class='btn mute-btn' id='mute-{name}' onclick=\"toggleMute('{name}')\">Mute</button>"
+            f"    <audio id='aud-{name}' src='/audio/{name}{token_query}' controls autoplay playsinline></audio>"
+            f"    <span id='astat-{name}' class='astat'>Starting...</span>"
+            f"  </div>"
+            f"</div>"
+        )
+
+    panels = "".join(panel_list)
 
     html = f"""<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Rockchip RK3576 Dual-Camera Telematics Platform</title>
+  <title>Firefly CAM-3576Q38 Dual-Camera &amp; Audio Streamer</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
@@ -62,7 +76,9 @@ def generate_dashboard_html(stores: Dict[str, object], audio_cfg: Dict[str, dict
       display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600;
     }}
     .cam-name {{ color: #00ff88; }}
-    .cam-meta {{ color: #888; font-size: 12px; }}
+    .cam-meta {{ font-size: 12px; }}
+    .cam-meta.online {{ color: #888; }}
+    .cam-meta.offline {{ color: #ef4444; font-weight: bold; }}
     .viewport {{
       flex: 1; min-height: 0; min-width: 0; display: flex;
       align-items: center; justify-content: center; background: #000;
@@ -82,7 +98,7 @@ def generate_dashboard_html(stores: Dict[str, object], audio_cfg: Dict[str, dict
     <div class="topbar">
       <div style="display:flex; align-items:center;">
         <span class="title">FIREFLY CAM-3576Q38 DUAL-STREAMER</span>
-        <span class="badge">Rockchip RK3576 AIoT</span>
+        <span class="badge">Rockchip RK3576 SBC Demo</span>
       </div>
       <div class="btn-group">
         <button class="btn active" id="btn-side" onclick="setLayout('side')">Side-by-Side</button>
@@ -96,6 +112,8 @@ def generate_dashboard_html(stores: Dict[str, object], audio_cfg: Dict[str, dict
     <div class="container" id="cam-container">{panels}</div>
   </div>
   <script>
+    const tokenQuery = "{token_query}";
+
     function setLayout(mode) {{
       const c = document.getElementById('cam-container');
       const pMipi = document.getElementById('panel-mipi');
@@ -179,7 +197,8 @@ def generate_dashboard_html(stores: Dict[str, object], audio_cfg: Dict[str, dict
       ['mipi', 'usb'].forEach(name => {{
         const aud = document.getElementById('aud-' + name);
         if (!aud) return;
-        aud.src = '/audio/' + name + '?t=' + Date.now();
+        const delim = tokenQuery ? '&' : '?';
+        aud.src = '/audio/' + name + tokenQuery + delim + 't=' + Date.now();
         aud.muted = false;
         updateMuteButton(name);
         aud.play().catch(() => {{}});

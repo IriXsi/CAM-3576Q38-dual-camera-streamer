@@ -1,5 +1,6 @@
 """
-Video capture pipeline and frame synchronization buffer using FFmpeg and V4L2.
+Video capture pipeline, robust JPEG stream parser, and frame synchronization buffer.
+Supports software MJPEG encoding and optional Rockchip MPP hardware encoding.
 """
 
 import os
@@ -7,7 +8,7 @@ import signal
 import subprocess
 import threading
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 
 def build_ffmpeg_video_cmd(
@@ -17,11 +18,13 @@ def build_ffmpeg_video_cmd(
     height: int,
     fps: int,
     rotate_angle: int = 180,
+    encoder: str = "mjpeg",
 ) -> List[str]:
     """
-    Constructs high-performance FFmpeg command line for V4L2 video capture.
-    - For MIPI CSI: Captures raw NV12, applies hardware/software flip/rotation, outputs MJPEG stream.
-    - For USB UVC: Directly copies camera-encoded MJPEG frames to maximize throughput and minimize CPU load.
+    Constructs FFmpeg command line for V4L2 video capture.
+    - For MIPI CSI: Captures raw NV12 from V4L2 ISP device, applies rotation/flip filter,
+      and encodes using software 'mjpeg' or optional hardware encoder (e.g. 'h264_rkmpp').
+    - For USB UVC: Pass-through stream copy (no re-encode) if camera outputs MJPEG directly.
     """
     vf_parts = [f"fps={fps}"]
     if name == "mipi":
@@ -32,8 +35,9 @@ def build_ffmpeg_video_cmd(
         elif rotate_angle == 270:
             vf_parts.append("transpose=2")
 
-        return [
+        cmd = [
             "ffmpeg",
+            "-nostdin",
             "-hide_banner",
             "-loglevel",
             "warning",
@@ -49,18 +53,19 @@ def build_ffmpeg_video_cmd(
             device,
             "-vf",
             ",".join(vf_parts),
-            "-c:v",
-            "mjpeg",
-            "-q:v",
-            "5",
-            "-f",
-            "image2pipe",
-            "pipe:1",
         ]
 
-    # USB camera: pass-through stream copy
+        if encoder == "h264_rkmpp":
+            cmd.extend(["-c:v", "h264_rkmpp", "-f", "rawvideo", "pipe:1"])
+        else:
+            # Standard software MJPEG encoder
+            cmd.extend(["-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "pipe:1"])
+        return cmd
+
+    # USB camera: pass-through stream copy (no re-encoding)
     return [
         "ffmpeg",
+        "-nostdin",
         "-hide_banner",
         "-loglevel",
         "warning",
@@ -99,6 +104,7 @@ class FrameStore:
         self.width: int = 0
         self.height: int = 0
         self.fps: float = 0.0
+        self.is_online: bool = False
 
     def publish(self, jpeg: bytes, width: int, height: int, fps: float):
         with self.cond:
@@ -106,16 +112,30 @@ class FrameStore:
             self.width = width
             self.height = height
             self.fps = fps
+            self.is_online = True
             self.seq += 1
             self.cond.notify_all()
 
-    def wait_next(self, last_seq: int, timeout: float = 2.0, stop_event: Optional[threading.Event] = None) -> Tuple[Optional[bytes], int]:
+    def set_offline(self):
+        with self.cond:
+            self.is_online = False
+            self.fps = 0.0
+            self.seq += 1
+            self.cond.notify_all()
+
+    def wait_next(
+        self,
+        last_seq: int,
+        timeout: float = 2.0,
+        stop_event: Optional[threading.Event] = None,
+    ) -> Tuple[Optional[bytes], int, bool]:
+        """Returns (jpeg_bytes, current_seq, is_online)."""
         with self.cond:
             self.cond.wait_for(
                 lambda: self.seq != last_seq or (stop_event is not None and stop_event.is_set()),
                 timeout,
             )
-            return self.jpeg, self.seq
+            return self.jpeg, self.seq, self.is_online
 
 
 def terminate_proc(proc: Optional[subprocess.Popen]):
@@ -125,7 +145,7 @@ def terminate_proc(proc: Optional[subprocess.Popen]):
     try:
         pgid = os.getpgid(proc.pid)
         os.killpg(pgid, signal.SIGTERM)
-    except (ProcessLookupError, AttributeError):
+    except (ProcessLookupError, AttributeError, PermissionError):
         try:
             proc.terminate()
         except Exception:
@@ -148,6 +168,42 @@ def terminate_proc(proc: Optional[subprocess.Popen]):
             pass
 
 
+def extract_jpeg_frames(buffer: bytearray) -> List[bytes]:
+    """
+    Extracts complete JPEG frames from a byte stream buffer using SOI (0xFFD8) and EOI (0xFFD9).
+    Consumes extracted bytes from buffer in place.
+    Safely discards non-JPEG inter-frame bytes while preserving any trailing 0xFF byte
+    that may form the start of an SOI marker in the subsequent chunk.
+    """
+    SOI = b"\xff\xd8"
+    EOI = b"\xff\xd9"
+    frames = []
+
+    while True:
+        start = buffer.find(SOI)
+        if start == -1:
+            # If no SOI marker exists, discard all bytes except a possible trailing 0xFF
+            if buffer.endswith(b"\xff"):
+                del buffer[:-1]
+            else:
+                buffer.clear()
+            break
+
+        if start > 0:
+            del buffer[:start]
+
+        end = buffer.find(EOI, 2)
+        if end == -1:
+            # Frame is incomplete; wait for more chunks
+            break
+
+        jpeg = bytes(buffer[: end + 2])
+        del buffer[: end + 2]
+        frames.append(jpeg)
+
+    return frames
+
+
 def capture_pipe_jpeg(
     name: str,
     cmd: List[str],
@@ -155,76 +211,83 @@ def capture_pipe_jpeg(
     width: int,
     height: int,
     stop_event: threading.Event,
+    log_dir: str = "./logs",
+    max_backoff: float = 10.0,
 ):
     """
-    Spawns FFmpeg and parses JPEG frames boundary by boundary (SOI 0xFFD8 to EOI 0xFFD9).
-    Publishes valid frames into the FrameStore.
+    Spawns FFmpeg, parses JPEG frames, and publishes them to FrameStore.
+    Includes an automatic restart loop with exponential backoff on process failure.
     """
-    SOI = b"\xff\xd8"
-    EOI = b"\xff\xd9"
-    log_path = f"/tmp/cam_{name}.log"
-    proc = None
+    os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, f"cam_{name}.log")
+    backoff = 1.0
 
-    try:
-        log_file = open(log_path, "w")
-    except OSError:
-        log_file = subprocess.DEVNULL
+    while not stop_event.is_set():
+        proc = None
+        log_file = None
+        try:
+            log_file = open(log_path, "a")
+            log_file.write(f"\n--- Starting capture:{name} at {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+            log_file.flush()
+        except OSError:
+            log_file = subprocess.DEVNULL
 
-    try:
-        print(f"[capture:{name}] Starting FFmpeg: {' '.join(cmd)}", flush=True)
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=log_file,
-            bufsize=8 * 1024 * 1024,
-            start_new_session=True,
-        )
+        try:
+            print(f"[capture:{name}] Starting FFmpeg: {' '.join(cmd)}", flush=True)
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=log_file,
+                bufsize=8 * 1024 * 1024,
+                start_new_session=True,
+            )
 
-        buf = bytearray()
-        frames = 0
-        t0 = time.time()
-        fps = 0.0
+            buf = bytearray()
+            frames_count = 0
+            t0 = time.time()
+            fps = 0.0
 
-        while not stop_event.is_set():
-            chunk = proc.stdout.read(131072) if proc.stdout else b""
-            if not chunk:
-                if proc.poll() is not None:
-                    print(f"[capture:{name}] FFmpeg exited with code {proc.returncode}. Log: {log_path}", flush=True)
-                    break
-                time.sleep(0.005)
-                continue
+            while not stop_event.is_set():
+                chunk = proc.stdout.read(131072) if proc.stdout else b""
+                if not chunk:
+                    if proc.poll() is not None:
+                        print(f"[capture:{name}] FFmpeg exited with code {proc.returncode}. Log: {log_path}", flush=True)
+                        break
+                    time.sleep(0.005)
+                    continue
 
-            buf.extend(chunk)
+                buf.extend(chunk)
+                extracted = extract_jpeg_frames(buf)
+                for jpeg in extracted:
+                    frames_count += 1
+                    now = time.time()
+                    if now - t0 >= 1.0:
+                        fps = frames_count / (now - t0)
+                        frames_count = 0
+                        t0 = now
 
-            while True:
-                start = buf.find(SOI)
-                if start == -1:
-                    if len(buf) > 1:
-                        del buf[:-1]
-                    break
-                if start > 0:
-                    del buf[:start]
+                    store.publish(jpeg, width, height, fps)
+                    backoff = 1.0  # Reset backoff on successful frame delivery
 
-                end = buf.find(EOI, 2)
-                if end == -1:
-                    break
+        except Exception as e:
+            print(f"[capture:{name}] Exception in capture thread: {e}", flush=True)
+        finally:
+            terminate_proc(proc)
+            if log_file not in (None, subprocess.DEVNULL):
+                try:
+                    log_file.close()
+                except Exception:
+                    pass
 
-                jpeg = bytes(buf[: end + 2])
-                del buf[: end + 2]
+        if stop_event.is_set():
+            break
 
-                frames += 1
-                now = time.time()
-                if now - t0 >= 1.0:
-                    fps = frames / (now - t0)
-                    frames = 0
-                    t0 = now
+        store.set_offline()
+        print(f"[capture:{name}] Connection lost. Retrying in {backoff:.1f}s...", flush=True)
+        # Sleep in short increments to respond quickly to stop_event
+        sleep_until = time.time() + backoff
+        while time.time() < sleep_until and not stop_event.is_set():
+            time.sleep(0.1)
+        backoff = min(backoff * 2.0, max_backoff)
 
-                store.publish(jpeg, width, height, fps)
-    finally:
-        terminate_proc(proc)
-        if log_file != subprocess.DEVNULL:
-            try:
-                log_file.close()
-            except Exception:
-                pass
